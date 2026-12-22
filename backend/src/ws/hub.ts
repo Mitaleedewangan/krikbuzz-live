@@ -8,17 +8,22 @@ interface ClientMeta {
   matchId: string;
 }
 
+const clients = new Set<ClientMeta>();
+
+export function broadcastToMatch(matchId: string, payload: unknown) {
+  const msg = JSON.stringify(payload);
+  for (const client of clients) {
+    if (client.matchId === matchId && client.ws.readyState === WebSocket.OPEN) {
+      client.ws.send(msg);
+    }
+  }
+}
+
 export function attachWebSocketHub(server: HttpServer) {
   const wss = new WebSocketServer({ server, path: "/ws" });
-  const clients = new Set<ClientMeta>();
 
   setBallBroadcaster((matchId, payload) => {
-    const msg = JSON.stringify(payload);
-    for (const client of clients) {
-      if (client.matchId === matchId && client.ws.readyState === WebSocket.OPEN) {
-        client.ws.send(msg);
-      }
-    }
+    broadcastToMatch(matchId, payload);
   });
 
   wss.on("connection", async (ws, req) => {

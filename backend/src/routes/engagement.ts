@@ -3,6 +3,9 @@ import { Prediction } from "../models/Prediction";
 import { ChatMessage } from "../models/ChatMessage";
 import { User } from "../models/User";
 import { requireAuth } from "../middleware/auth";
+import { settleOverPredictions } from "../services/settlement";
+import { broadcastToMatch } from "../ws/hub";
+
 
 const router = Router();
 const VALID_BUCKETS = new Set(["0-5", "6-10", "11+"]);
@@ -47,6 +50,17 @@ router.get("/matches/:id/predictions/me", requireAuth, async (req, res) => {
   res.json({ predictions });
 });
 
+// Settle predictions for a completed over
+router.post("/matches/:id/predictions/settle", requireAuth, async (req, res) => {
+  const { innings = 1, over } = req.body as { innings?: number; over?: number };
+  if (typeof over !== "number" || over < 0) {
+    return res.status(400).json({ error: "over must be a non-negative number" });
+  }
+
+  const summary = await settleOverPredictions(req.params.id, innings, over);
+  res.json(summary);
+});
+
 // Leaderboard
 router.get("/leaderboard", async (_req, res) => {
   const rows = await Prediction.aggregate([
@@ -88,7 +102,7 @@ router.post("/matches/:id/chat", requireAuth, async (req, res) => {
     return res.status(400).json({ error: "text is required" });
   }
 
-  const authUser = (req as any).user;
+ const authUser = (req as any).user;
   const message = await ChatMessage.create({
     matchId: req.params.id,
     userId: authUser.id,
@@ -96,7 +110,14 @@ router.post("/matches/:id/chat", requireAuth, async (req, res) => {
     text: text.trim().slice(0, 400),
   });
 
+  broadcastToMatch(req.params.id, {
+    type: "chat",
+    message,
+  });
+
   res.status(201).json({ message });
 });
+
+
 
 export default router;
