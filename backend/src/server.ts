@@ -9,6 +9,7 @@ import matchesRouter from "./routes/matches";
 import { Match } from "./models/Match";
 import { attachWebSocketHub } from "./ws/hub";
 import { startDemoLoop } from "./services/simulator";
+import engagementRouter from "./routes/engagement";
 
 const app = express();
 app.use(cors());
@@ -17,6 +18,7 @@ app.use(express.json());
 app.use("/api", healthRouter);
 app.use("/api", authRouter);
 app.use("/api", matchesRouter);
+app.use("/api", engagementRouter);
 
 async function ensureDemoMatch() {
   await Match.updateOne(
