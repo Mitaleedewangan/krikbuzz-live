@@ -1,10 +1,14 @@
-﻿import express from "express";
+﻿import http from "http";
+import express from "express";
 import cors from "cors";
 import { env } from "./config/env";
 import { connectDb } from "./config/db";
 import healthRouter from "./routes/health";
 import authRouter from "./routes/auth";
+import matchesRouter from "./routes/matches";
 import { Match } from "./models/Match";
+import { attachWebSocketHub } from "./ws/hub";
+import { startDemoLoop } from "./services/simulator";
 
 const app = express();
 app.use(cors());
@@ -12,6 +16,7 @@ app.use(express.json());
 
 app.use("/api", healthRouter);
 app.use("/api", authRouter);
+app.use("/api", matchesRouter);
 
 async function ensureDemoMatch() {
   await Match.updateOne(
@@ -32,8 +37,13 @@ async function ensureDemoMatch() {
 async function start() {
   await connectDb();
   await ensureDemoMatch();
-  app.listen(env.port, () => {
-    console.log(`Server running on http://localhost:${env.port}`);
+
+  const server = http.createServer(app);
+  attachWebSocketHub(server);
+
+  server.listen(env.port, () => {
+    console.log(`Server + WS running on http://localhost:${env.port}`);
+    startDemoLoop(3000);
   });
 }
 
