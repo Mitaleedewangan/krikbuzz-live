@@ -1,11 +1,13 @@
 ﻿import { Ball } from "../models/Ball";
 import { Match } from "../models/Match";
+import { settleOverPredictions } from "./settlement";
 
 const BATTERS = ["Virat K.", "Rohit S.", "Suryakumar Y.", "Hardik P."];
 const BOWLERS = ["Pat C.", "Mitchell S.", "Josh H.", "Adam Z."];
 
 type BroadcastFn = (matchId: string, payload: unknown) => void;
 let broadcastBall: BroadcastFn | null = null;
+const settledOvers = new Set<string>();
 
 export function setBallBroadcaster(fn: BroadcastFn) {
   broadcastBall = fn;
@@ -82,6 +84,24 @@ export async function simulateNextBall(matchId: string) {
   });
 
   broadcastBall?.(matchId, { type: "ball", seq: ball.seq, ball });
+
+  // Auto-settle predictions once the 6th legal ball of the over lands
+  if (isLegal && ballInOver === 6) {
+    const settleKey = `${matchId}:${match.currentInnings}:${over}`;
+    if (!settledOvers.has(settleKey)) {
+      settledOvers.add(settleKey);
+      try {
+        const summary = await settleOverPredictions(matchId, match.currentInnings, over);
+        if (summary?.settled) {
+          broadcastBall?.(matchId, { type: "settlement", summary });
+        }
+      } catch (err) {
+        settledOvers.delete(settleKey);
+        console.error(`Auto-settlement failed for ${settleKey}:`, err);
+      }
+    }
+  }
+
   return ball;
 }
 
