@@ -8,14 +8,29 @@ const BOWLERS = ["Pat C.", "Mitchell S.", "Josh H.", "Adam Z."];
 type BroadcastFn = (matchId: string, payload: unknown) => void;
 let broadcastBall: BroadcastFn | null = null;
 const settledOvers = new Set<string>();
+const activeSimulations = new Map<string, Promise<unknown>>();
 
 export function setBallBroadcaster(fn: BroadcastFn) {
   broadcastBall = fn;
 }
 
 export async function simulateNextBall(matchId: string) {
+  const existing = activeSimulations.get(matchId);
+  if (existing) {
+    return existing as ReturnType<typeof runSimulation>;
+  }
+
+  const task = runSimulation(matchId).finally(() => {
+    activeSimulations.delete(matchId);
+  });
+  activeSimulations.set(matchId, task);
+  return task;
+}
+
+async function runSimulation(matchId: string) {
   const match = await Match.findOne({ matchId });
   if (!match) return null;
+  if (match.status === "completed") return null;
 
   const lastBall = await Ball.findOne({ matchId }).sort({ seq: -1 }).lean();
   const nextSeq = lastBall ? lastBall.seq + 1 : 0;
@@ -85,7 +100,6 @@ export async function simulateNextBall(matchId: string) {
 
   broadcastBall?.(matchId, { type: "ball", seq: ball.seq, ball });
 
-  // Auto-settle predictions once the 6th legal ball of the over lands
   if (isLegal && ballInOver === 6) {
     const settleKey = `${matchId}:${match.currentInnings}:${over}`;
     if (!settledOvers.has(settleKey)) {

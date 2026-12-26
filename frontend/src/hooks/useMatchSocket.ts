@@ -28,12 +28,17 @@ export interface SettlementEvent {
   winners: number;
 }
 
-export function useMatchSocket(matchId: string) {
+export function useMatchSocket(matchId: string, resetVersion = 0) {
   const [balls, setBalls] = useState<BallEvent[]>([]);
   const [liveChats, setLiveChats] = useState<ChatMsg[]>([]);
   const [lastSettlement, setLastSettlement] = useState<SettlementEvent | null>(null);
   const [connected, setConnected] = useState(false);
   const lastSeqRef = useRef<number>(-1);
+
+  useEffect(() => {
+    setLiveChats([]);
+    setLastSettlement(null);
+  }, [resetVersion]);
 
   useEffect(() => {
     setBalls([]);
@@ -42,7 +47,35 @@ export function useMatchSocket(matchId: string) {
     lastSeqRef.current = -1;
 
     let ws: WebSocket;
+    let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
     let closedByUser = false;
+
+    const syncMissedBalls = async () => {
+      try {
+        const since = lastSeqRef.current;
+        const res = await fetch(
+          `/api/matches/${encodeURIComponent(matchId)}/balls?since=${since}`
+        );
+        if (!res.ok) return;
+        const data = await res.json();
+        const missed: BallEvent[] = Array.isArray(data.balls) ? data.balls : [];
+        if (!missed.length) return;
+
+        lastSeqRef.current = Math.max(
+          lastSeqRef.current,
+          ...missed.map((b) => Number(b.seq ?? -1))
+        );
+
+        setBalls((prev) => {
+          const bySeq = new Map<number, BallEvent>();
+          for (const b of prev) bySeq.set(b.seq, b);
+          for (const b of missed) bySeq.set(b.seq, b);
+          return Array.from(bySeq.values()).sort((a, b) => a.seq - b.seq);
+        });
+      } catch {
+        // ignore transient sync failure
+      }
+    };
 
     const connect = () => {
       const protocol = window.location.protocol === "https:" ? "wss" : "ws";
@@ -51,10 +84,16 @@ export function useMatchSocket(matchId: string) {
 
       ws = new WebSocket(url);
 
-      ws.onopen = () => setConnected(true);
+      ws.onopen = () => {
+        setConnected(true);
+        syncMissedBalls();
+      };
+
       ws.onclose = () => {
         setConnected(false);
-        if (!closedByUser) setTimeout(connect, 2000);
+        if (!closedByUser) {
+          reconnectTimer = setTimeout(connect, 2000);
+        }
       };
 
       ws.onmessage = (ev) => {
@@ -63,7 +102,10 @@ export function useMatchSocket(matchId: string) {
           if (payload.type === "ball" && payload.ball) {
             const b: BallEvent = payload.ball;
             lastSeqRef.current = Math.max(lastSeqRef.current, b.seq ?? -1);
-            setBalls((prev) => (prev.some((x) => x.seq === b.seq) ? prev : [...prev, b]));
+            setBalls((prev) => {
+              if (prev.some((x) => x.seq === b.seq)) return prev;
+              return [...prev, b].sort((a, b2) => a.seq - b2.seq);
+            });
           } else if (payload.type === "chat" && payload.message) {
             const m: ChatMsg = payload.message;
             setLiveChats((prev) => (prev.some((x) => x._id === m._id) ? prev : [...prev, m]));
@@ -79,6 +121,7 @@ export function useMatchSocket(matchId: string) {
     connect();
     return () => {
       closedByUser = true;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
       ws?.close();
     };
   }, [matchId]);

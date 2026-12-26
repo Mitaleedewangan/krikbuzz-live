@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { apiFetch, getToken, setToken } from "./api/client";
+import { ApiError, apiFetch, getToken, setToken } from "./api/client";
 import { useMatchSocket, type ChatMsg } from "./hooks/useMatchSocket";
 
 type Bucket = "0-5" | "6-10" | "11+";
@@ -12,24 +12,50 @@ interface LeaderRow {
   picks: number;
 }
 
+interface AskResponse {
+  answer: string;
+  grounded?: boolean;
+}
+
+const ASK_PRESETS = [
+  "Who is the top scorer?",
+  "What is the current score and run rate?",
+  "Summary of the latest over",
+];
+
 export default function App() {
   const matchId = "demo";
-  const { balls, liveChats, lastSettlement, connected } = useMatchSocket(matchId);
+  const [socketResetKey, setSocketResetKey] = useState(0);
+  const { balls, liveChats, lastSettlement, connected } = useMatchSocket(
+    matchId,
+    socketResetKey
+  );
 
   const [tab, setTab] = useState<"live" | "leaderboard">("live");
   const [email, setEmail] = useState("fan@example.com");
   const [password, setPassword] = useState("Password123!");
   const [loggedIn, setLoggedIn] = useState(Boolean(getToken()));
+  const [currentUserId, setCurrentUserId] = useState("");
   const [authMsg, setAuthMsg] = useState("");
 
   const [over, setOver] = useState(6);
   const [bucket, setBucket] = useState<Bucket>("6-10");
   const [predStatus, setPredStatus] = useState("");
+  const [predError, setPredError] = useState("");
   const [showToast, setShowToast] = useState(false);
 
   const [historyChats, setHistoryChats] = useState<ChatMsg[]>([]);
   const [chatText, setChatText] = useState("");
+  const [chatError, setChatError] = useState("");
+  const [retryAfterSec, setRetryAfterSec] = useState(0);
+
+  const [question, setQuestion] = useState(ASK_PRESETS[0]);
+  const [askAnswer, setAskAnswer] = useState("");
+  const [askGrounded, setAskGrounded] = useState<boolean | null>(null);
+  const [asking, setAsking] = useState(false);
+
   const [leaderboard, setLeaderboard] = useState<LeaderRow[]>([]);
+  const [loadingBoard, setLoadingBoard] = useState(false);
 
   const stats = useMemo(() => {
     let runs = 0;
@@ -42,13 +68,15 @@ export default function App() {
       const isWicket = Boolean(b.isWicket ?? b.wicket);
       const isLegal = b.isLegal !== undefined ? Boolean(b.isLegal) : !isExtraWideOrNo;
 
-      runs += Number(b.runs || 0) + (isExtraWideOrNo ? 1 : 0);
+      runs += Number(b.runs || 0);
       if (isWicket) wickets += 1;
       if (isLegal) legalBalls += 1;
     }
 
+    const oversFloat = legalBalls / 6;
     const overs = `${Math.floor(legalBalls / 6)}.${legalBalls % 6}`;
-    return { runs, wickets, overs };
+    const crr = oversFloat > 0 ? (runs / oversFloat).toFixed(2) : "0.00";
+    return { runs, wickets, overs, crr };
   }, [balls]);
 
   const chats = useMemo(() => {
@@ -59,8 +87,18 @@ export default function App() {
   }, [historyChats, liveChats]);
 
   async function loadLeaderboard() {
-    const res = await apiFetch<{ leaderboard: LeaderRow[] }>("/leaderboard");
-    setLeaderboard(res.leaderboard);
+    setLoadingBoard(true);
+    try {
+      const res = await apiFetch<{ leaderboard: LeaderRow[] }>(
+        `/matches/${matchId}/leaderboard`
+      );
+      setLeaderboard(res.leaderboard);
+    } catch {
+      const fallback = await apiFetch<{ leaderboard: LeaderRow[] }>("/leaderboard");
+      setLeaderboard(fallback.leaderboard);
+    } finally {
+      setLoadingBoard(false);
+    }
   }
 
   async function loadChats() {
@@ -82,24 +120,54 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [lastSettlement]);
 
-async function handleLogin(e: React.FormEvent) {
+  useEffect(() => {
+    if (retryAfterSec <= 0) return;
+    const id = setInterval(() => {
+      setRetryAfterSec((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => clearInterval(id);
+  }, [retryAfterSec]);
+
+  async function handleLogin(e: React.FormEvent) {
     e.preventDefault();
     setAuthMsg("");
     try {
-      const res = await apiFetch<{ token: string }>("/auth/login", {
-        method: "POST",
-        body: JSON.stringify({ email, password }),
-      });
+      const res = await apiFetch<{ token: string; user?: { id?: string; _id?: string } }>(
+        "/auth/login",
+        {
+          method: "POST",
+          body: JSON.stringify({ email, password }),
+        }
+      );
       setToken(res.token);
+      setCurrentUserId(res.user?.id || res.user?._id || "");
       setLoggedIn(true);
       setAuthMsg("Logged in");
+      loadChats().catch(() => {});
     } catch (err: any) {
-      setAuthMsg(err.message);
+      setAuthMsg(err?.message || "Login failed");
     }
+  }
+
+  function handleLogout() {
+    setToken("");
+    setLoggedIn(false);
+    setCurrentUserId("");
+    setHistoryChats([]);
+    setPredStatus("");
+    setPredError("");
+    setChatError("");
+    setRetryAfterSec(0);
+    setAskAnswer("");
+    setAskGrounded(null);
+    setSocketResetKey((k) => k + 1);
+    setAuthMsg("Logged out — please login again");
   }
 
   async function submitPrediction(selected: Bucket) {
     setBucket(selected);
+    setPredStatus("");
+    setPredError("");
     try {
       await apiFetch(`/matches/${matchId}/predictions`, {
         method: "POST",
@@ -107,13 +175,14 @@ async function handleLogin(e: React.FormEvent) {
       });
       setPredStatus(`Saved ${selected} for Over ${over}`);
     } catch (err: any) {
-      setPredStatus(err.message);
+      setPredError(err?.message || "Could not save prediction");
     }
   }
 
   async function sendChat(e: React.FormEvent) {
     e.preventDefault();
-    if (!chatText.trim()) return;
+    if (!chatText.trim() || retryAfterSec > 0) return;
+    setChatError("");
     try {
       await apiFetch(`/matches/${matchId}/chat`, {
         method: "POST",
@@ -121,37 +190,80 @@ async function handleLogin(e: React.FormEvent) {
       });
       setChatText("");
     } catch (err: any) {
-      setPredStatus(err.message);
+      const msg = err?.message || "Failed to send message";
+      setChatError(msg);
+      if (err instanceof ApiError && err.status === 429) {
+        setRetryAfterSec(err.retryAfterSec ?? 10);
+      }
+    }
+  }
+
+  async function handleAsk(overrideQuestion?: string) {
+    const q = (overrideQuestion ?? question).trim();
+    if (!q) return;
+    setAsking(true);
+    setAskAnswer("");
+    setAskGrounded(null);
+    try {
+      const res = await apiFetch<AskResponse>(`/matches/${matchId}/ask`, {
+        method: "POST",
+        body: JSON.stringify({ question: q }),
+      });
+      setAskAnswer(res.answer);
+      setAskGrounded(Boolean(res.grounded));
+    } catch (err: any) {
+      setAskAnswer(err?.message || "Unable to answer right now.");
+      setAskGrounded(false);
+    } finally {
+      setAsking(false);
     }
   }
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100">
       <header className="sticky top-0 z-10 border-b border-slate-800 bg-slate-900/95 backdrop-blur">
-        <div className="mx-auto flex max-w-4xl items-center justify-between px-4 py-3">
+        <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-2 px-4 py-3">
           <div className="flex items-center gap-3">
-            <span className="text-lg font-bold tracking-tight text-emerald-400">Krikbuzz Live</span>
-            <span className={`rounded-full px-2 py-0.5 text-xs ${connected ? "bg-emerald-500/20 text-emerald-300" : "bg-rose-500/20 text-rose-300"}`}>
+            <span className="text-lg font-bold tracking-tight text-emerald-400">
+              Krikbuzz Live
+            </span>
+            <span
+              className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${
+                connected
+                  ? "bg-emerald-500/20 text-emerald-300"
+                  : "bg-rose-500/20 text-rose-300"
+              }`}
+            >
               {connected ? "LIVE WS" : "RECONNECTING"}
             </span>
           </div>
           <div className="flex gap-2">
-            <button onClick={() => setTab("live")} className={`rounded-lg px-3 py-1.5 text-sm ${tab === "live" ? "bg-emerald-500 text-slate-950 font-semibold" : "bg-slate-800"}`}>
+            <button
+              onClick={() => setTab("live")}
+              className={`rounded-lg px-3 py-1.5 text-sm ${
+                tab === "live"
+                  ? "bg-emerald-500 font-semibold text-slate-950"
+                  : "bg-slate-800 hover:bg-slate-700"
+              }`}
+            >
               Match
             </button>
             <button
-              onClick={() => { setTab("leaderboard"); loadLeaderboard().catch(() => {}); }}
-              className={`rounded-lg px-3 py-1.5 text-sm ${tab === "leaderboard" ? "bg-emerald-500 text-slate-950 font-semibold" : "bg-slate-800"}`}
+              onClick={() => {
+                setTab("leaderboard");
+                loadLeaderboard().catch(() => {});
+              }}
+              className={`rounded-lg px-3 py-1.5 text-sm ${
+                tab === "leaderboard"
+                  ? "bg-emerald-500 font-semibold text-slate-950"
+                  : "bg-slate-800 hover:bg-slate-700"
+              }`}
             >
               Leaderboard
             </button>
             {loggedIn && (
               <button
-                onClick={() => {
-                  setToken("");
-                  setLoggedIn(false);
-                  setAuthMsg("Logged out — please login again");
-                }}
+                onClick={handleLogout}
                 className="rounded-lg bg-slate-800 px-3 py-1.5 text-sm text-slate-300 hover:bg-slate-700"
               >
                 Logout
@@ -161,39 +273,72 @@ async function handleLogin(e: React.FormEvent) {
         </div>
       </header>
 
-      <main className="mx-auto max-w-4xl space-y-4 p-4">
+      <main className="mx-auto max-w-5xl space-y-4 p-4">
         {showToast && lastSettlement && (
-          <div className="flex items-center justify-between rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-4 py-2.5 text-sm text-emerald-200">
+          <div
+            role="status"
+            className="flex items-center justify-between rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-4 py-2.5 text-sm text-emerald-200"
+          >
             <span>
               <strong>Over {lastSettlement.over} Settled!</strong> {lastSettlement.totalRuns} runs (
-              <span className="font-semibold text-amber-300">{lastSettlement.winningBucket}</span>) —{" "}
-              {lastSettlement.winners} winner(s) awarded +10 pts.
+              <span className="font-semibold text-amber-300">
+                {lastSettlement.winningBucket}
+              </span>
+              ) — {lastSettlement.winners} winner(s) awarded points.
             </span>
-            <button onClick={() => setShowToast(false)} className="ml-4 text-xs text-emerald-300 hover:underline">
+            <button
+              onClick={() => setShowToast(false)}
+              className="ml-4 text-xs text-emerald-300 hover:underline"
+            >
               Dismiss
             </button>
           </div>
         )}
 
         {!loggedIn && (
-          <form onSubmit={handleLogin} className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-800 bg-slate-900 p-3">
-            <input value={email} onChange={(e) => setEmail(e.target.value)} className="rounded bg-slate-800 px-3 py-1.5 text-sm" placeholder="Email" />
-            <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} className="rounded bg-slate-800 px-3 py-1.5 text-sm" placeholder="Password" />
-            <button className="rounded bg-emerald-500 px-3 py-1.5 text-sm font-semibold text-slate-950">Login</button>
+          <form
+            onSubmit={handleLogin}
+            className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-800 bg-slate-900 p-3"
+          >
+            <input
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              className="rounded bg-slate-800 px-3 py-1.5 text-sm"
+              placeholder="Email"
+            />
+            <input
+              type="password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              className="rounded bg-slate-800 px-3 py-1.5 text-sm"
+              placeholder="Password"
+            />
+            <button className="rounded bg-emerald-500 px-3 py-1.5 text-sm font-semibold text-slate-950 hover:bg-emerald-400">
+              Login
+            </button>
             {authMsg && <span className="text-xs text-amber-300">{authMsg}</span>}
           </form>
         )}
 
         {tab === "live" ? (
-          <div className="grid gap-4 md:grid-cols-3">
-            <div className="space-y-4 md:col-span-2">
+          <div className="grid gap-4 lg:grid-cols-3">
+            <div className="space-y-4 lg:col-span-2">
               <section className="rounded-xl border border-slate-800 bg-slate-900 p-4">
-                <div className="flex items-baseline justify-between">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <div>
-                    <p className="text-xs uppercase text-slate-400">Match: {matchId}</p>
-                    <h1 className="text-3xl font-extrabold">{stats.runs}/{stats.wickets}</h1>
+                    <p className="text-xs uppercase tracking-wide text-slate-400">
+                      Match: {matchId}
+                    </p>
+                    <h1 className="text-3xl font-extrabold tabular-nums">
+                      {stats.runs}/{stats.wickets}
+                    </h1>
                   </div>
-                  <p className="text-sm text-slate-300">Overs: <span className="font-semibold">{stats.overs}</span></p>
+                  <div className="text-right text-sm text-slate-300 tabular-nums">
+                    <p>
+                      Overs: <span className="font-semibold">{stats.overs}</span>
+                    </p>
+                    <p className="text-xs text-slate-400">CRR: {stats.crr}</p>
+                  </div>
                 </div>
                 <div className="mt-3 flex flex-wrap gap-1.5">
                   {(balls as any[]).slice(-12).map((b) => {
@@ -203,11 +348,19 @@ async function handleLogin(e: React.FormEvent) {
                     return (
                       <span
                         key={b.seq}
-                        className={`rounded-md px-2 py-1 text-xs font-semibold ${
-                          isWicket ? "bg-rose-600 text-white" : b.runs >= 4 ? "bg-emerald-600 text-white" : "bg-slate-800 text-slate-200"
+                        className={`rounded-md px-2 py-1 text-xs font-semibold tabular-nums ${
+                          isWicket
+                            ? "bg-rose-600 text-white"
+                            : b.runs >= 4
+                              ? "bg-emerald-600 text-white"
+                              : "bg-slate-800 text-slate-200"
                         }`}
                       >
-                        {isWicket ? "W" : hasExtra ? `${b.runs}${String(extraType)[0].toUpperCase()}` : b.runs}
+                        {isWicket
+                          ? "W"
+                          : hasExtra
+                            ? `${b.runs}${String(extraType)[0].toUpperCase()}`
+                            : b.runs}
                       </span>
                     );
                   })}
@@ -216,10 +369,16 @@ async function handleLogin(e: React.FormEvent) {
 
               <section className="rounded-xl border border-slate-800 bg-slate-900 p-4">
                 <div className="flex items-center justify-between">
-                  <h2 className="font-semibold">Over Runs Prediction (+10 pts)</h2>
+                  <h2 className="font-semibold">Over Runs Prediction</h2>
                   <label className="text-xs text-slate-400">
                     Over:
-                    <input type="number" min={0} value={over} onChange={(e) => setOver(Number(e.target.value))} className="ml-2 w-16 rounded bg-slate-800 px-2 py-1 text-slate-100" />
+                    <input
+                      type="number"
+                      min={0}
+                      value={over}
+                      onChange={(e) => setOver(Math.max(0, Number(e.target.value)))}
+                      className="ml-2 w-16 rounded bg-slate-800 px-2 py-1 text-slate-100 tabular-nums"
+                    />
                   </label>
                 </div>
                 <div className="mt-3 grid grid-cols-3 gap-2">
@@ -227,59 +386,193 @@ async function handleLogin(e: React.FormEvent) {
                     <button
                       key={b}
                       onClick={() => submitPrediction(b)}
-                      className={`rounded-lg py-2.5 text-sm font-semibold transition ${bucket === b ? "bg-emerald-500 text-slate-950" : "bg-slate-800 hover:bg-slate-700"}`}
+                      className={`rounded-lg py-2.5 text-sm font-semibold transition ${
+                        bucket === b
+                          ? "bg-emerald-500 text-slate-950"
+                          : "bg-slate-800 hover:bg-slate-700"
+                      }`}
                     >
                       {b}
                     </button>
                   ))}
                 </div>
-                {predStatus && <p className="mt-2 text-xs text-emerald-300">{predStatus}</p>}
+                {predStatus && (
+                  <p className="mt-2 text-xs text-emerald-300">{predStatus}</p>
+                )}
+                {predError && (
+                  <p role="alert" className="mt-2 text-xs text-rose-300">
+                    {predError}
+                  </p>
+                )}
+              </section>
+
+              <section className="rounded-xl border border-slate-800 bg-slate-900 p-4">
+                <div className="flex items-center justify-between">
+                  <h2 className="font-semibold">Ask the Match (Grounded AI)</h2>
+                  {askGrounded !== null && (
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                        askGrounded
+                          ? "bg-emerald-500/20 text-emerald-300"
+                          : "bg-amber-500/20 text-amber-300"
+                      }`}
+                    >
+                      {askGrounded ? "Grounded" : "Refused / Limited"}
+                    </span>
+                  )}
+                </div>
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {ASK_PRESETS.map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => {
+                        setQuestion(preset);
+                        handleAsk(preset);
+                      }}
+                      className="rounded-full bg-slate-800 px-2.5 py-1 text-xs text-slate-300 hover:bg-slate-700"
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+                <div className="mt-2.5 flex gap-2">
+                  <input
+                    value={question}
+                    onChange={(e) => setQuestion(e.target.value)}
+                    placeholder="Ask from stored match data..."
+                    className="flex-1 rounded-lg bg-slate-800 px-3 py-2 text-sm"
+                  />
+                  <button
+                    type="button"
+                    disabled={asking}
+                    onClick={() => handleAsk()}
+                    className="rounded-lg bg-emerald-500 px-3.5 py-2 text-sm font-semibold text-slate-950 disabled:opacity-50"
+                  >
+                    {asking ? "Asking..." : "Ask"}
+                  </button>
+                </div>
+                {askAnswer && (
+                  <p className="mt-2.5 rounded-lg bg-slate-800/80 p-2.5 text-sm text-slate-200">
+                    {askAnswer}
+                  </p>
+                )}
               </section>
 
               <section className="rounded-xl border border-slate-800 bg-slate-900 p-4">
                 <h2 className="mb-2 font-semibold">Commentary</h2>
                 <div className="max-h-56 space-y-1.5 overflow-y-auto text-sm">
-                  {[...balls].reverse().slice(0, 15).map((b) => (
-                    <div key={b.seq} className="border-b border-slate-800/70 pb-1.5 text-slate-300">
-                      <span className="mr-2 font-mono text-xs text-emerald-400">#{b.seq}</span>
-                      {b.commentary || `Over ${b.over}: ${b.runs} runs`}
-                    </div>
-                  ))}
+                  {balls.length === 0 ? (
+                    <p className="text-slate-400">Waiting for live deliveries...</p>
+                  ) : (
+                    [...balls]
+                      .reverse()
+                      .slice(0, 15)
+                      .map((b) => (
+                        <div
+                          key={b.seq}
+                          className="border-b border-slate-800/70 pb-1.5 text-slate-300"
+                        >
+                          <span className="mr-2 font-mono text-xs text-emerald-400">
+                            #{b.seq}
+                          </span>
+                          {b.commentary || `Over ${b.over}: ${b.runs} runs`}
+                        </div>
+                      ))
+                  )}
                 </div>
               </section>
             </div>
 
-            <aside className="flex h-[520px] flex-col rounded-xl border border-slate-800 bg-slate-900 p-4">
+            <aside className="flex h-[560px] flex-col rounded-xl border border-slate-800 bg-slate-900 p-4">
               <h2 className="mb-2 font-semibold">Fan Chat</h2>
               <div className="flex-1 space-y-2 overflow-y-auto pr-1 text-sm">
-                {chats.map((m) => (
-                  <div key={m._id} className="rounded-lg bg-slate-800/80 p-2">
-                    <span className="text-xs font-semibold text-emerald-300">{m.userName}</span>
-                    <p className="text-slate-100">{m.text}</p>
-                  </div>
-                ))}
+                {chats.length === 0 ? (
+                  <p className="text-xs text-slate-400">No chat messages yet.</p>
+                ) : (
+                  chats.map((m) => (
+                    <div key={m._id} className="rounded-lg bg-slate-800/80 p-2">
+                      <span className="text-xs font-semibold text-emerald-300">
+                        {m.userName}
+                      </span>
+                      <p className="text-slate-100">{m.text}</p>
+                    </div>
+                  ))
+                )}
               </div>
+
+              {chatError && (
+                <div
+                  role="alert"
+                  className="mt-2 rounded-lg border border-rose-500/40 bg-rose-500/15 px-2.5 py-1.5 text-xs text-rose-200"
+                >
+                  {chatError}
+                  {retryAfterSec > 0 && ` (Retry in ${retryAfterSec}s)`}
+                </div>
+              )}
+
               <form onSubmit={sendChat} className="mt-2 flex gap-2">
-                <input value={chatText} onChange={(e) => setChatText(e.target.value)} placeholder="Type message..." className="flex-1 rounded-lg bg-slate-800 px-3 py-2 text-sm" />
-                <button className="rounded-lg bg-emerald-500 px-3 py-2 text-sm font-semibold text-slate-950">Send</button>
+                <input
+                  value={chatText}
+                  onChange={(e) => setChatText(e.target.value)}
+                  placeholder="Type message..."
+                  className="flex-1 rounded-lg bg-slate-800 px-3 py-2 text-sm"
+                />
+                <button
+                  disabled={retryAfterSec > 0}
+                  className="rounded-lg bg-emerald-500 px-3 py-2 text-sm font-semibold text-slate-950 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {retryAfterSec > 0 ? `${retryAfterSec}s` : "Send"}
+                </button>
               </form>
             </aside>
           </div>
         ) : (
           <section className="rounded-xl border border-slate-800 bg-slate-900 p-4">
-            <h2 className="mb-3 text-lg font-semibold">Leaderboard</h2>
-            <div className="divide-y divide-slate-800">
-              {leaderboard.map((row) => (
-                <div key={row.userId} className="flex items-center justify-between py-2.5 text-sm">
-                  <div>
-                    <span className="mr-3 font-bold text-emerald-400">#{row.rank}</span>
-                    <span className="font-medium">{row.name}</span>
-                    <span className="ml-2 text-xs text-slate-400">({row.picks} picks)</span>
-                  </div>
-                  <span className="font-bold text-amber-300">{row.points} pts</span>
-                </div>
-              ))}
+            <div className="mb-3 flex items-center justify-between">
+              <h2 className="text-lg font-semibold">Leaderboard</h2>
+              <button
+                onClick={() => loadLeaderboard().catch(() => {})}
+                className="rounded-lg bg-slate-800 px-3 py-1 text-xs text-slate-200 hover:bg-slate-700"
+              >
+                {loadingBoard ? "Refreshing..." : "Refresh"}
+              </button>
             </div>
+            {leaderboard.length === 0 ? (
+              <p className="text-sm text-slate-400">No predictions settled yet.</p>
+            ) : (
+              <div className="divide-y divide-slate-800">
+                {leaderboard.map((row) => {
+                  const isMe = currentUserId && row.userId === currentUserId;
+                  return (
+                    <div
+                      key={row.userId}
+                      className={`flex items-center justify-between px-2 py-2.5 text-sm ${
+                        isMe ? "rounded-lg bg-emerald-500/10" : ""
+                      }`}
+                    >
+                      <div>
+                        <span className="mr-3 font-bold text-emerald-400">
+                          #{row.rank}
+                        </span>
+                        <span className="font-medium">{row.name}</span>
+                        {isMe && (
+                          <span className="ml-2 rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] text-emerald-300">
+                            You
+                          </span>
+                        )}
+                        <span className="ml-2 text-xs text-slate-400">
+                          ({row.picks} picks)
+                        </span>
+                      </div>
+                      <span className="font-bold text-amber-300 tabular-nums">
+                        {row.points} pts
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </section>
         )}
       </main>
