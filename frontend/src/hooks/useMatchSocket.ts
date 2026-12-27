@@ -1,5 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 
+const RAW_API_URL =
+  import.meta.env.VITE_API_URL || "https://krikbuzz-live-piwp.onrender.com";
+const API_BASE = RAW_API_URL.replace(/\/+$/, "");
+
+const WS_BASE = (import.meta.env.VITE_WS_URL || API_BASE)
+  .replace(/\/+$/, "")
+  .replace(/^https:/i, "wss:")
+  .replace(/^http:/i, "ws:");
+
 export interface BallEvent {
   seq: number;
   innings: number;
@@ -54,7 +63,7 @@ export function useMatchSocket(matchId: string, resetVersion = 0) {
       try {
         const since = lastSeqRef.current;
         const res = await fetch(
-          `/api/matches/${encodeURIComponent(matchId)}/balls?since=${since}`
+          `${API_BASE}/api/matches/${encodeURIComponent(matchId)}/balls?since=${since}`
         );
         if (!res.ok) return;
         const data = await res.json();
@@ -78,9 +87,8 @@ export function useMatchSocket(matchId: string, resetVersion = 0) {
     };
 
     const connect = () => {
-      const protocol = window.location.protocol === "https:" ? "wss" : "ws";
       const since = lastSeqRef.current;
-      const url = `${protocol}://${window.location.host}/ws?matchId=${encodeURIComponent(matchId)}&since=${since}`;
+      const url = `${WS_BASE}/ws?matchId=${encodeURIComponent(matchId)}&since=${since}`;
 
       ws = new WebSocket(url);
 
