@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { ApiError, apiFetch, getToken, setToken } from "./api/client";
 import { useMatchSocket, type ChatMsg } from "./hooks/useMatchSocket";
+import { AuthBar, type AuthUser } from "./components/AuthBar";
 
 type Bucket = "0-5" | "6-10" | "11+";
 
@@ -32,11 +33,9 @@ export default function App() {
   );
 
   const [tab, setTab] = useState<"live" | "leaderboard">("live");
-  const [email, setEmail] = useState("fan@example.com");
-  const [password, setPassword] = useState("Password123!");
-  const [loggedIn, setLoggedIn] = useState(Boolean(getToken()));
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [hasToken, setHasToken] = useState<boolean>(() => Boolean(getToken()));
   const [currentUserId, setCurrentUserId] = useState("");
-  const [authMsg, setAuthMsg] = useState("");
 
   const [over, setOver] = useState(6);
   const [bucket, setBucket] = useState<Bucket>("6-10");
@@ -56,6 +55,8 @@ export default function App() {
 
   const [leaderboard, setLeaderboard] = useState<LeaderRow[]>([]);
   const [loadingBoard, setLoadingBoard] = useState(false);
+
+  const isAuthenticated = Boolean(user || hasToken);
 
   const stats = useMemo(() => {
     let runs = 0;
@@ -109,7 +110,7 @@ export default function App() {
   useEffect(() => {
     loadChats().catch(() => {});
     loadLeaderboard().catch(() => {});
-  }, []);
+  }, [matchId]);
 
   useEffect(() => {
     if (!lastSettlement) return;
@@ -128,30 +129,25 @@ export default function App() {
     return () => clearInterval(id);
   }, [retryAfterSec]);
 
-  async function handleLogin(e: React.FormEvent) {
-    e.preventDefault();
-    setAuthMsg("");
-    try {
-      const res = await apiFetch<{ token: string; user?: { id?: string; _id?: string } }>(
-        "/auth/login",
-        {
-          method: "POST",
-          body: JSON.stringify({ email, password }),
-        }
-      );
-      setToken(res.token);
-      setCurrentUserId(res.user?.id || res.user?._id || "");
-      setLoggedIn(true);
-      setAuthMsg("Logged in");
+  function handleAuthChange(nextUser: AuthUser | null) {
+    setUser(nextUser);
+    const tokenPresent = Boolean(getToken());
+    setHasToken(tokenPresent);
+    const id = (nextUser as (AuthUser & { _id?: string }) | null)?.id ||
+      (nextUser as (AuthUser & { _id?: string }) | null)?._id ||
+      "";
+    setCurrentUserId(id);
+
+    if (nextUser || tokenPresent) {
       loadChats().catch(() => {});
-    } catch (err: any) {
-      setAuthMsg(err?.message || "Login failed");
+      loadLeaderboard().catch(() => {});
     }
   }
 
   function handleLogout() {
     setToken("");
-    setLoggedIn(false);
+    setHasToken(false);
+    setUser(null);
     setCurrentUserId("");
     setHistoryChats([]);
     setPredStatus("");
@@ -161,7 +157,6 @@ export default function App() {
     setAskAnswer("");
     setAskGrounded(null);
     setSocketResetKey((k) => k + 1);
-    setAuthMsg("Logged out — please login again");
   }
 
   async function submitPrediction(selected: Bucket) {
@@ -261,7 +256,7 @@ export default function App() {
             >
               Leaderboard
             </button>
-            {loggedIn && (
+            {isAuthenticated && (
               <button
                 onClick={handleLogout}
                 className="rounded-lg bg-slate-800 px-3 py-1.5 text-sm text-slate-300 hover:bg-slate-700"
@@ -280,7 +275,8 @@ export default function App() {
             className="flex items-center justify-between rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-4 py-2.5 text-sm text-emerald-200"
           >
             <span>
-              <strong>Over {lastSettlement.over} Settled!</strong> {lastSettlement.totalRuns} runs (
+              <strong>Over {lastSettlement.over} Settled!</strong> {lastSettlement.totalRuns}{" "}
+              runs (
               <span className="font-semibold text-amber-300">
                 {lastSettlement.winningBucket}
               </span>
@@ -295,29 +291,8 @@ export default function App() {
           </div>
         )}
 
-        {!loggedIn && (
-          <form
-            onSubmit={handleLogin}
-            className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-800 bg-slate-900 p-3"
-          >
-            <input
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              className="rounded bg-slate-800 px-3 py-1.5 text-sm"
-              placeholder="Email"
-            />
-            <input
-              type="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              className="rounded bg-slate-800 px-3 py-1.5 text-sm"
-              placeholder="Password"
-            />
-            <button className="rounded bg-emerald-500 px-3 py-1.5 text-sm font-semibold text-slate-950 hover:bg-emerald-400">
-              Login
-            </button>
-            {authMsg && <span className="text-xs text-amber-300">{authMsg}</span>}
-          </form>
+        {!isAuthenticated && (
+          <AuthBar user={user} onAuthChange={handleAuthChange} />
         )}
 
         {tab === "live" ? (
