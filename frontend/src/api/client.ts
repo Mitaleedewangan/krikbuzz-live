@@ -1,4 +1,7 @@
 const TOKEN_KEY = "krikbuzz_token";
+const RAW_API_URL =
+  import.meta.env.VITE_API_URL || "https://krikbuzz-live-piwp.onrender.com";
+const API_BASE = RAW_API_URL.replace(/\/+$/, "");
 
 export class ApiError extends Error {
   status: number;
@@ -26,7 +29,8 @@ export function setToken(token: string) {
 
 export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   const token = getToken();
-  const res = await fetch(`/api${path}`, {
+  const normalizedPath = path.startsWith("/") ? path : `/${path}`;
+  const res = await fetch(`${API_BASE}/api${normalizedPath}`, {
     ...init,
     headers: {
       "Content-Type": "application/json",
