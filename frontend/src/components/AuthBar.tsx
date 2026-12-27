@@ -3,8 +3,10 @@ import { apiFetch, ApiError, setToken } from "../api/client";
 
 export interface AuthUser {
   id?: string;
+  _id?: string;
   name?: string;
   email: string;
+  role?: string;
 }
 
 interface AuthResponse {
@@ -18,10 +20,11 @@ interface AuthBarProps {
 }
 
 export function AuthBar({ user, onAuthChange }: AuthBarProps) {
-  const [mode, setMode] = useState<"login" | "register">("login");
+  const [mode, setMode] = useState<"login" | "signup">("signup");
   const [name, setName] = useState("");
-  const [email, setEmail] = useState("fan@example.com");
+  const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
 
@@ -32,9 +35,9 @@ export function AuthBar({ user, onAuthChange }: AuthBarProps) {
 
     try {
       const cleanEmail = email.trim().toLowerCase();
-      const endpoint = mode === "register" ? "/auth/register" : "/auth/login";
+      const endpoint = mode === "signup" ? "/auth/signup" : "/auth/login";
       const payload =
-        mode === "register"
+        mode === "signup"
           ? { name: name.trim(), email: cleanEmail, password }
           : { email: cleanEmail, password };
 
@@ -104,11 +107,11 @@ export function AuthBar({ user, onAuthChange }: AuthBarProps) {
         <button
           type="button"
           onClick={() => {
-            setMode("register");
+            setMode("signup");
             setError("");
           }}
           className={`rounded px-2.5 py-1 font-medium ${
-            mode === "register"
+            mode === "signup"
               ? "bg-emerald-500 text-slate-950"
               : "text-slate-400 hover:text-slate-200"
           }`}
@@ -117,7 +120,7 @@ export function AuthBar({ user, onAuthChange }: AuthBarProps) {
         </button>
       </div>
 
-      {mode === "register" && (
+      {mode === "signup" && (
         <input
           type="text"
           placeholder="Your name"
@@ -130,29 +133,39 @@ export function AuthBar({ user, onAuthChange }: AuthBarProps) {
 
       <input
         type="email"
-        placeholder="fan@example.com"
+        placeholder="you@example.com"
         value={email}
         onChange={(e) => setEmail(e.target.value)}
         required
         className="rounded border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white outline-none focus:border-emerald-400"
       />
 
-      <input
-        type="password"
-        placeholder="Password (min 6 chars)"
-        value={password}
-        onChange={(e) => setPassword(e.target.value)}
-        minLength={6}
-        required
-        className="rounded border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white outline-none focus:border-emerald-400"
-      />
+      <div className="relative flex items-center">
+        <input
+          type={showPassword ? "text" : "password"}
+          placeholder="Password (min 6 chars)"
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          minLength={6}
+          required
+          className="rounded border border-slate-700 bg-slate-950 py-1.5 pl-3 pr-9 text-sm text-white outline-none focus:border-emerald-400"
+        />
+        <button
+          type="button"
+          onClick={() => setShowPassword((prev) => !prev)}
+          aria-label={showPassword ? "Hide password" : "Show password"}
+          className="absolute right-2 text-xs text-slate-400 hover:text-slate-200"
+        >
+          {showPassword ? "🙈" : "👁"}
+        </button>
+      </div>
 
       <button
         type="submit"
         disabled={loading}
         className="rounded bg-emerald-500 px-4 py-1.5 text-sm font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-60"
       >
-        {loading ? "Please wait..." : mode === "register" ? "Create Account" : "Login"}
+        {loading ? "Please wait..." : mode === "signup" ? "Create Account" : "Login"}
       </button>
 
       {error && <span className="text-xs font-medium text-amber-400">{error}</span>}
