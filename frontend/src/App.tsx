@@ -1,8 +1,7 @@
-import { useEffect, useMemo, useState , useRef } from "react";
+import { useEffect, useMemo, useState, useRef } from "react";
 import { ApiError, apiFetch, getToken, setToken } from "./api/client";
 import { useMatchSocket, type ChatMsg } from "./hooks/useMatchSocket";
 import { AuthBar, type AuthUser } from "./components/AuthBar";
-
 
 type Bucket = "0-5" | "6-10" | "11+";
 
@@ -30,7 +29,7 @@ export default function App() {
   const [socketResetKey, setSocketResetKey] = useState(0);
   const { balls, liveChats, lastSettlement, connected } = useMatchSocket(
     matchId,
-    socketResetKey
+    socketResetKey,
   );
 
   const [tab, setTab] = useState<"live" | "leaderboard">("live");
@@ -70,7 +69,8 @@ export default function App() {
       const extraType = b.extraType ?? b.extra ?? "none";
       const isExtraWideOrNo = extraType === "wide" || extraType === "noball";
       const isWicket = Boolean(b.isWicket ?? b.wicket);
-      const isLegal = b.isLegal !== undefined ? Boolean(b.isLegal) : !isExtraWideOrNo;
+      const isLegal =
+        b.isLegal !== undefined ? Boolean(b.isLegal) : !isExtraWideOrNo;
 
       runs += Number(b.runs || 0);
       if (isWicket) wickets += 1;
@@ -94,11 +94,13 @@ export default function App() {
     setLoadingBoard(true);
     try {
       const res = await apiFetch<{ leaderboard: LeaderRow[] }>(
-        `/matches/${matchId}/leaderboard`
+        `/matches/${matchId}/leaderboard`,
       );
       setLeaderboard(res.leaderboard);
     } catch {
-      const fallback = await apiFetch<{ leaderboard: LeaderRow[] }>("/leaderboard");
+      const fallback = await apiFetch<{ leaderboard: LeaderRow[] }>(
+        "/leaderboard",
+      );
       setLeaderboard(fallback.leaderboard);
     } finally {
       setLoadingBoard(false);
@@ -106,7 +108,9 @@ export default function App() {
   }
 
   async function loadChats() {
-    const res = await apiFetch<{ messages: ChatMsg[] }>(`/matches/${matchId}/chat`);
+    const res = await apiFetch<{ messages: ChatMsg[] }>(
+      `/matches/${matchId}/chat`,
+    );
     setHistoryChats(res.messages);
   }
 
@@ -136,7 +140,8 @@ export default function App() {
     setUser(nextUser);
     const tokenPresent = Boolean(getToken());
     setHasToken(tokenPresent);
-    const id = (nextUser as (AuthUser & { _id?: string }) | null)?.id ||
+    const id =
+      (nextUser as (AuthUser & { _id?: string }) | null)?.id ||
       (nextUser as (AuthUser & { _id?: string }) | null)?._id ||
       "";
     setCurrentUserId(id);
@@ -177,39 +182,55 @@ export default function App() {
     }
   }
 
- async function sendChat(e: React.FormEvent) {
-  e.preventDefault();
-  if (!chatText.trim() || retryAfterSec > 0) return;
+  async function sendChat(e: React.FormEvent) {
+    e.preventDefault();
+    if (!chatText.trim() || retryAfterSec > 0) return;
 
-  if (!isAuthenticated) {
-    setChatError("Please login or sign up first to send messages in Fan Chat.");
-    authBarRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
-    return;
-  }
+    if (!isAuthenticated) {
+      setChatError(
+        "Please login or sign up first to send messages in Fan Chat.",
+      );
+      authBarRef.current?.scrollIntoView({
+        behavior: "smooth",
+        block: "center",
+      });
+      return;
+    }
 
-  setChatError("");
-  try {
-    await apiFetch(`/matches/${matchId}/chat`, {
-      method: "POST",
-      body: JSON.stringify({ text: chatText.trim() }),
-    });
-    setChatText("");
-  } catch (err: any) {
-    const isAuthErr =
-      err instanceof ApiError && (err.status === 401 || err.status === 403);
-    const msg = isAuthErr
-      ? "Session expired or missing token — please login again to send messages."
-      : err?.message || "Failed to send message";
-    setChatError(msg);
-    if (err instanceof ApiError && err.status === 429) {
-      setRetryAfterSec(err.retryAfterSec ?? 10);
+    setChatError("");
+    try {
+      await apiFetch(`/matches/${matchId}/chat`, {
+        method: "POST",
+        body: JSON.stringify({ text: chatText.trim() }),
+      });
+      setChatText("");
+    } catch (err: any) {
+      const isAuthErr =
+        err instanceof ApiError && (err.status === 401 || err.status === 403);
+      const msg = isAuthErr
+        ? "Session expired or missing token — please login again to send messages."
+        : err?.message || "Failed to send message";
+      setChatError(msg);
+      if (err instanceof ApiError && err.status === 429) {
+        setRetryAfterSec(err.retryAfterSec ?? 10);
+      }
     }
   }
-}
 
   async function handleAsk(overrideQuestion?: string) {
     const q = (overrideQuestion ?? question).trim();
     if (!q) return;
+
+    if (!isAuthenticated) {
+      setAskAnswer("Please login or sign up first to use Ask the Match.");
+      setAskGrounded(false);
+      authBarRef.current?.scrollIntoView({
+        behavior: "smooth",
+        block: "center",
+      });
+      return;
+    }
+
     setAsking(true);
     setAskAnswer("");
     setAskGrounded(null);
@@ -221,7 +242,13 @@ export default function App() {
       setAskAnswer(res.answer);
       setAskGrounded(Boolean(res.grounded));
     } catch (err: any) {
-      setAskAnswer(err?.message || "Unable to answer right now.");
+      const isAuthErr =
+        err instanceof ApiError && (err.status === 401 || err.status === 403);
+      setAskAnswer(
+        isAuthErr
+          ? "Session expired or missing token — please login again to ask the match."
+          : err?.message || "Unable to answer right now.",
+      );
       setAskGrounded(false);
     } finally {
       setAsking(false);
@@ -289,8 +316,8 @@ export default function App() {
             className="flex items-center justify-between rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-4 py-2.5 text-sm text-emerald-200"
           >
             <span>
-              <strong>Over {lastSettlement.over} Settled!</strong> {lastSettlement.totalRuns}{" "}
-              runs (
+              <strong>Over {lastSettlement.over} Settled!</strong>{" "}
+              {lastSettlement.totalRuns} runs (
               <span className="font-semibold text-amber-300">
                 {lastSettlement.winningBucket}
               </span>
@@ -306,10 +333,10 @@ export default function App() {
         )}
 
         {!isAuthenticated && (
-  <div ref={authBarRef}>
-    <AuthBar user={user} onAuthChange={handleAuthChange} />
-  </div>
-)}
+          <div ref={authBarRef}>
+            <AuthBar user={user} onAuthChange={handleAuthChange} />
+          </div>
+        )}
 
         {tab === "live" ? (
           <div className="grid gap-4 lg:grid-cols-3">
@@ -326,7 +353,8 @@ export default function App() {
                   </div>
                   <div className="text-right text-sm text-slate-300 tabular-nums">
                     <p>
-                      Overs: <span className="font-semibold">{stats.overs}</span>
+                      Overs:{" "}
+                      <span className="font-semibold">{stats.overs}</span>
                     </p>
                     <p className="text-xs text-slate-400">CRR: {stats.crr}</p>
                   </div>
@@ -367,7 +395,9 @@ export default function App() {
                       type="number"
                       min={0}
                       value={over}
-                      onChange={(e) => setOver(Math.max(0, Number(e.target.value)))}
+                      onChange={(e) =>
+                        setOver(Math.max(0, Number(e.target.value)))
+                      }
                       className="ml-2 w-16 rounded bg-slate-800 px-2 py-1 text-slate-100 tabular-nums"
                     />
                   </label>
@@ -454,7 +484,9 @@ export default function App() {
                 <h2 className="mb-2 font-semibold">Commentary</h2>
                 <div className="max-h-56 space-y-1.5 overflow-y-auto text-sm">
                   {balls.length === 0 ? (
-                    <p className="text-slate-400">Waiting for live deliveries...</p>
+                    <p className="text-slate-400">
+                      Waiting for live deliveries...
+                    </p>
                   ) : (
                     [...balls]
                       .reverse()
@@ -479,7 +511,9 @@ export default function App() {
               <h2 className="mb-2 font-semibold">Fan Chat</h2>
               <div className="flex-1 space-y-2 overflow-y-auto pr-1 text-sm">
                 {chats.length === 0 ? (
-                  <p className="text-xs text-slate-400">No chat messages yet.</p>
+                  <p className="text-xs text-slate-400">
+                    No chat messages yet.
+                  </p>
                 ) : (
                   chats.map((m) => (
                     <div key={m._id} className="rounded-lg bg-slate-800/80 p-2">
@@ -502,23 +536,25 @@ export default function App() {
                 </div>
               )}
 
-             <form onSubmit={sendChat} className="mt-2 flex gap-2">
-  <input
-    value={chatText}
-    onChange={(e) => setChatText(e.target.value)}
-    placeholder={
-      isAuthenticated ? "Type message..." : "Type message (login required to send)..."
-    }
-    className="flex-1 rounded-lg bg-slate-800 px-3 py-2 text-sm"
-  />
-  <button
-    type="submit"
-    disabled={retryAfterSec > 0}
-    className="rounded-lg bg-emerald-500 px-3 py-2 text-sm font-semibold text-slate-950 disabled:cursor-not-allowed disabled:opacity-50"
-  >
-    {retryAfterSec > 0 ? `${retryAfterSec}s` : "Send"}
-  </button>
-</form>
+              <form onSubmit={sendChat} className="mt-2 flex gap-2">
+                <input
+                  value={chatText}
+                  onChange={(e) => setChatText(e.target.value)}
+                  placeholder={
+                    isAuthenticated
+                      ? "Type message..."
+                      : "Type message (login required to send)..."
+                  }
+                  className="flex-1 rounded-lg bg-slate-800 px-3 py-2 text-sm"
+                />
+                <button
+                  type="submit"
+                  disabled={retryAfterSec > 0}
+                  className="rounded-lg bg-emerald-500 px-3 py-2 text-sm font-semibold text-slate-950 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {retryAfterSec > 0 ? `${retryAfterSec}s` : "Send"}
+                </button>
+              </form>
             </aside>
           </div>
         ) : (
@@ -533,7 +569,9 @@ export default function App() {
               </button>
             </div>
             {leaderboard.length === 0 ? (
-              <p className="text-sm text-slate-400">No predictions settled yet.</p>
+              <p className="text-sm text-slate-400">
+                No predictions settled yet.
+              </p>
             ) : (
               <div className="divide-y divide-slate-800">
                 {leaderboard.map((row) => {
