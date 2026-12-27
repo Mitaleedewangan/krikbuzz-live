@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState , useRef } from "react";
 import { ApiError, apiFetch, getToken, setToken } from "./api/client";
 import { useMatchSocket, type ChatMsg } from "./hooks/useMatchSocket";
 import { AuthBar, type AuthUser } from "./components/AuthBar";
+
 
 type Bucket = "0-5" | "6-10" | "11+";
 
@@ -36,6 +37,8 @@ export default function App() {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [hasToken, setHasToken] = useState<boolean>(() => Boolean(getToken()));
   const [currentUserId, setCurrentUserId] = useState("");
+
+  const authBarRef = useRef<HTMLDivElement | null>(null);
 
   const [over, setOver] = useState(6);
   const [bucket, setBucket] = useState<Bucket>("6-10");
@@ -174,24 +177,35 @@ export default function App() {
     }
   }
 
-  async function sendChat(e: React.FormEvent) {
-    e.preventDefault();
-    if (!chatText.trim() || retryAfterSec > 0) return;
-    setChatError("");
-    try {
-      await apiFetch(`/matches/${matchId}/chat`, {
-        method: "POST",
-        body: JSON.stringify({ text: chatText.trim() }),
-      });
-      setChatText("");
-    } catch (err: any) {
-      const msg = err?.message || "Failed to send message";
-      setChatError(msg);
-      if (err instanceof ApiError && err.status === 429) {
-        setRetryAfterSec(err.retryAfterSec ?? 10);
-      }
+ async function sendChat(e: React.FormEvent) {
+  e.preventDefault();
+  if (!chatText.trim() || retryAfterSec > 0) return;
+
+  if (!isAuthenticated) {
+    setChatError("Please login or sign up first to send messages in Fan Chat.");
+    authBarRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+    return;
+  }
+
+  setChatError("");
+  try {
+    await apiFetch(`/matches/${matchId}/chat`, {
+      method: "POST",
+      body: JSON.stringify({ text: chatText.trim() }),
+    });
+    setChatText("");
+  } catch (err: any) {
+    const isAuthErr =
+      err instanceof ApiError && (err.status === 401 || err.status === 403);
+    const msg = isAuthErr
+      ? "Session expired or missing token — please login again to send messages."
+      : err?.message || "Failed to send message";
+    setChatError(msg);
+    if (err instanceof ApiError && err.status === 429) {
+      setRetryAfterSec(err.retryAfterSec ?? 10);
     }
   }
+}
 
   async function handleAsk(overrideQuestion?: string) {
     const q = (overrideQuestion ?? question).trim();
@@ -292,8 +306,10 @@ export default function App() {
         )}
 
         {!isAuthenticated && (
-          <AuthBar user={user} onAuthChange={handleAuthChange} />
-        )}
+  <div ref={authBarRef}>
+    <AuthBar user={user} onAuthChange={handleAuthChange} />
+  </div>
+)}
 
         {tab === "live" ? (
           <div className="grid gap-4 lg:grid-cols-3">
@@ -486,20 +502,23 @@ export default function App() {
                 </div>
               )}
 
-              <form onSubmit={sendChat} className="mt-2 flex gap-2">
-                <input
-                  value={chatText}
-                  onChange={(e) => setChatText(e.target.value)}
-                  placeholder="Type message..."
-                  className="flex-1 rounded-lg bg-slate-800 px-3 py-2 text-sm"
-                />
-                <button
-                  disabled={retryAfterSec > 0}
-                  className="rounded-lg bg-emerald-500 px-3 py-2 text-sm font-semibold text-slate-950 disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  {retryAfterSec > 0 ? `${retryAfterSec}s` : "Send"}
-                </button>
-              </form>
+             <form onSubmit={sendChat} className="mt-2 flex gap-2">
+  <input
+    value={chatText}
+    onChange={(e) => setChatText(e.target.value)}
+    placeholder={
+      isAuthenticated ? "Type message..." : "Type message (login required to send)..."
+    }
+    className="flex-1 rounded-lg bg-slate-800 px-3 py-2 text-sm"
+  />
+  <button
+    type="submit"
+    disabled={retryAfterSec > 0}
+    className="rounded-lg bg-emerald-500 px-3 py-2 text-sm font-semibold text-slate-950 disabled:cursor-not-allowed disabled:opacity-50"
+  >
+    {retryAfterSec > 0 ? `${retryAfterSec}s` : "Send"}
+  </button>
+</form>
             </aside>
           </div>
         ) : (
